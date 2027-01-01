@@ -23,6 +23,7 @@ use Composer\Util\Platform;
 use Composer\Util\ProcessExecutor;
 use Composer\Cache;
 use React\Promise\PromiseInterface;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
  * @author Jordi Boggiano <j.boggiano@seld.be>
@@ -174,14 +175,23 @@ class GitDownloader extends VcsDownloader implements DvcsDownloaderInterface
 
         $this->io->writeError($msg);
 
-        if (0 !== $this->process->execute(['git', 'rev-parse', '--quiet', '--verify', $ref.'^{commit}'], $output, $path)) {
+        if (!$this->hasCommit((string) $ref, $path)) {
             $commands = [
                 ['git', 'remote', 'set-url', 'composer', '--', $remoteUrl],
                 ['git', 'fetch', 'composer'],
                 ['git', 'fetch', '--tags', 'composer'],
             ];
 
-            $this->gitUtil->runCommands($commands, $url, $path);
+            try {
+                $this->gitUtil->runCommands($commands, $url, $path);
+            } catch (\RuntimeException $e) {
+                // git fetch also fails if any other tag or branch cannot be updated, e.g. because a tag
+                // was moved in the remote, but the commits are usually fetched in that case
+                if (!$this->hasCommit((string) $ref, $path)) {
+                    throw $e;
+                }
+                $this->io->writeError('    '.OutputFormatter::escape('Ignoring failed fetch as '.$ref.' is available: '.$e->getMessage()), true, IOInterface::DEBUG);
+            }
         }
 
         $command = ['git', 'remote', 'set-url', 'composer', '--', '%sanitizedUrl%'];
@@ -642,5 +652,13 @@ class GitDownloader extends VcsDownloader implements DvcsDownloaderInterface
         }
 
         return $reference;
+    }
+
+    /**
+     * @phpstan-impure
+     */
+    private function hasCommit(string $ref, string $path): bool
+    {
+        return 0 === $this->process->execute(['git', 'rev-parse', '--quiet', '--verify', $ref.'^{commit}'], $output, $path);
     }
 }

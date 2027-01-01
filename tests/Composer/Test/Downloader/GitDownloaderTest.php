@@ -14,11 +14,14 @@ namespace Composer\Test\Downloader;
 
 use Composer\Downloader\GitDownloader;
 use Composer\Config;
+use Composer\IO\BufferIO;
 use Composer\Package\Package;
 use Composer\Pcre\Preg;
 use Composer\Test\TestCase;
 use Composer\Util\Filesystem;
 use Composer\Util\Platform;
+use Composer\Util\ProcessExecutor;
+use Symfony\Component\Console\Output\OutputInterface;
 
 final class GitDownloaderTest extends TestCase
 {
@@ -466,6 +469,67 @@ final class GitDownloaderTest extends TestCase
         $downloader->cleanup('update', $packageMock, $this->workingDir, $packageMock);
     }
 
+    /**
+     * @dataProvider provideRemoteChanges
+     *
+     * @param list<non-empty-list<string>> $changes
+     */
+    public function testUpdateWhenAnotherTagOrBranchCannotBeFetched(array $changes): void
+    {
+        $process = new ProcessExecutor();
+        $git = static function (string $dir, array $args) use ($process): string {
+            $command = array_merge(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false'], array_values($args));
+            self::assertSame(0, $process->execute($command, $output, $dir), $process->getErrorOutput());
+
+            return trim((string) $output);
+        };
+
+        $remote = $this->workingDir.'/remote';
+        $installed = $this->workingDir.'/installed';
+        $this->fs->ensureDirectoryExists($remote);
+        $git($remote, ['init', '-q']);
+        $git($remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+        $git($remote, ['commit', '-q', '--allow-empty', '-m', 'first']);
+        $git($remote, ['tag', 'latest']);
+        $git($remote, ['branch', 'feature']);
+        $git($this->workingDir, ['clone', '-q', $remote, $installed]);
+        $git($installed, ['remote', 'add', 'composer', $remote]);
+        $git($installed, ['config', 'remote.composer.prune', 'false']);
+        $git($installed, ['fetch', '-q', 'composer']);
+
+        $git($remote, ['commit', '-q', '--allow-empty', '-m', 'second']);
+        $git($remote, ['tag', '1.1.0']);
+        foreach ($changes as $change) {
+            $git($remote, $change);
+        }
+        $reference = $git($remote, ['rev-parse', 'HEAD']);
+
+        $initial = new Package('foo/bar', '1.0.0.0', '1.0.0');
+        $initial->setSourceReference($git($installed, ['rev-parse', 'HEAD']));
+        $target = new Package('foo/bar', '1.1.0.0', '1.1.0');
+        $target->setSourceType('git');
+        $target->setSourceUrl($remote);
+        $target->setSourceReference($reference);
+
+        $io = new BufferIO('', OutputInterface::VERBOSITY_DEBUG);
+        $downloader = new GitDownloader($io, $this->setupConfig(), $process, $this->fs);
+        $downloader->update($initial, $target, $installed);
+
+        self::assertSame($reference, $git($installed, ['rev-parse', 'HEAD']));
+        self::assertStringContainsString('Ignoring failed fetch as '.$reference.' is available', $io->getOutput());
+    }
+
+    /**
+     * @return array<string, array{list<non-empty-list<string>>}>
+     */
+    public static function provideRemoteChanges(): array
+    {
+        return [
+            'moved tag' => [[['tag', '-f', 'latest']]],
+            'branch name used as a directory' => [[['branch', '-D', 'feature'], ['branch', 'feature/foo']]],
+        ];
+    }
+
     public function testUpdateWithNewRepoUrl(): void
     {
         $packageMock = $this->getMockBuilder('Composer\Package\PackageInterface')->getMock();
@@ -551,6 +615,9 @@ composer https://github.com/old/url (push)
             ['cmd' => ['git', 'fetch', 'composer'], 'return' => 1],
 
             ['git', '--version'],
+
+            // commit did not arrive either
+            ['cmd' => ['git', 'rev-parse', '--quiet', '--verify', 'ref^{commit}'], 'return' => 1],
         ], true);
 
         $this->fs->ensureDirectoryExists($this->workingDir.'/.git');
@@ -594,6 +661,9 @@ composer https://github.com/old/url (push)
             ['git', 'remote', 'set-url', 'composer', '--', Platform::isWindows() ? 'C:\\' : '/'],
             ['cmd' => ['git', 'fetch', 'composer'], 'return' => 1],
             ['git', '--version'],
+
+            // commit did not arrive either
+            ['cmd' => ['git', 'rev-parse', '--quiet', '--verify', 'ref^{commit}'], 'return' => 1],
 
             // commit not yet in so we try to fetch
             ['cmd' => ['git', 'rev-parse', '--quiet', '--verify', 'ref^{commit}'], 'return' => 1],
