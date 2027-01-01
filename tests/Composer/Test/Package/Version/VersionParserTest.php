@@ -38,6 +38,10 @@ final class VersionParserTest extends TestCase
             [['php', 'ext-apcu'], [['name' => 'php'], ['name' => 'ext-apcu']]],
             [['foo/*', 'bar*', 'acme/baz', '*@dev'], [['name' => 'foo/*'], ['name' => 'bar*'], ['name' => 'acme/baz', 'version' => '*@dev']]],
             [['php', '*'], [['name' => 'php', 'version' => '*']]],
+            [['acme/baz', 'php:^8.2', 'acme/qux', 'ext-apcu=*'], [['name' => 'acme/baz'], ['name' => 'php', 'version' => '^8.2'], ['name' => 'acme/qux'], ['name' => 'ext-apcu', 'version' => '*']]],
+            [['acme/baz', 'php >=8.2 <9', 'acme/qux', 'ext-apcu *'], [['name' => 'acme/baz'], ['name' => 'php', 'version' => '>=8.2 <9'], ['name' => 'acme/qux'], ['name' => 'ext-apcu', 'version' => '*']]],
+            [['acme/baz', 'ext-fix-dev || ^1'], [['name' => 'acme/baz', 'version' => 'ext-fix-dev || ^1']]],
+            [['acme/baz', 'ext-fix-dev !=1.0'], [['name' => 'acme/baz', 'version' => 'ext-fix-dev !=1.0']]],
         ];
     }
 
